@@ -286,7 +286,18 @@ open_image(void) {
 		goto end;
 	}
 
-	CF_Sprite new_sprite = cf_make_easy_sprite_from_pixels(new_image.pix, new_image.w, new_image.h);
+	// The renderer expects premultiplied alpha but the image must stay straight
+	// for saving, so premultiply a temporary copy for display only.
+	size_t num_pixels = (size_t)new_image.w * (size_t)new_image.h;
+	CF_Image display_image = {
+		.w = new_image.w,
+		.h = new_image.h,
+		.pix = barena_memalign(&arena, sizeof(CF_Pixel) * num_pixels, _Alignof(CF_Pixel)),
+	};
+	memcpy(display_image.pix, new_image.pix, sizeof(CF_Pixel) * num_pixels);
+	cf_image_premultiply(&display_image);
+
+	CF_Sprite new_sprite = cf_make_easy_sprite_from_pixels(display_image.pix, display_image.w, display_image.h);
 	if (active_sprite.id != cf_sprite_defaults().id) {
 		cf_easy_sprite_unload(&active_sprite);
 	}
