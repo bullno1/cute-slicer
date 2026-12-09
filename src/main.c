@@ -1,4 +1,6 @@
 #include <bgame/entrypoint.h>
+#include <bgame/app.h>
+#include <bgame/pref.h>
 #include <bgame/allocator.h>
 #include <bgame/allocator/frame.h>
 #include <bgame/utils.h>
@@ -17,14 +19,13 @@ typedef struct {
 	int x, y;
 } ivec2_t;
 
-// A directory remembered from a previous file dialog. Empty means none yet.
-typedef struct {
-	char path[4096];
-} last_dir_t;
+// Directories remembered from previous file dialogs. Empty means none yet.
+BGAME_DEFINE_PREF_SECTION(file_dialog,
+	BGAME_PREF_STR(last_open_dir, 4096, ""),
+	BGAME_PREF_STR(last_save_dir, 4096, "")
+);
 
 BGAME_VAR(bool, app_created) = false;
-BGAME_VAR(last_dir_t, last_open_dir) = { 0 };
-BGAME_VAR(last_dir_t, last_save_dir) = { 0 };
 BGAME_VAR(CF_V2, draw_offset) = { 0 };
 BGAME_VAR(float, draw_scale) = 1.f;
 BGAME_VAR(bool, draw_grid) = true;
@@ -142,6 +143,11 @@ init(int argc, const char** argv) {
 
 		handle_resize();
 
+		// Preferences live in the user directory
+		if (bgame_app_mount_user_dir() != NULL) {
+			bgame_pref_open("/prefs.json");
+		}
+
 		cf_app_init_imgui();
 		active_sprite = cf_sprite_defaults();
 
@@ -163,6 +169,7 @@ cleanup(void) {
 		cf_easy_sprite_unload(&active_sprite);
 	}
 
+	bgame_pref_close();
 	cf_destroy_app();
 }
 
@@ -177,8 +184,9 @@ ends_with(const char* str, const char* suffix) {
 }
 
 // Remember the directory containing `filename` for the next dialog.
+// `dir` is a field of the `file_dialog` preference section.
 static void
-remember_dir(last_dir_t* dir, const char* filename) {
+remember_dir(char* dir, size_t dir_size, const char* filename) {
 	if (filename == NULL) { return; }
 
 	const char* sep = strrchr(filename, '/');
@@ -192,15 +200,18 @@ remember_dir(last_dir_t* dir, const char* filename) {
 	size_t len = (size_t)(sep - filename);
 	// Keep the separator for a root directory: "/" or "C:\"
 	if (len == 0 || filename[len - 1] == ':') { len += 1; }
-	if (len >= sizeof(dir->path)) { return; }
+	if (len >= dir_size) { return; }
 
-	memcpy(dir->path, filename, len);
-	dir->path[len] = '\0';
+	memcpy(dir, filename, len);
+	dir[len] = '\0';
+
+	bgame_pref_commit(file_dialog);
+	bgame_pref_flush();
 }
 
 static const char*
-suggested_dir(const last_dir_t* dir) {
-	return dir->path[0] != '\0' ? dir->path : NULL;
+suggested_dir(const char* dir) {
+	return dir[0] != '\0' ? dir : NULL;
 }
 
 static bool
@@ -260,7 +271,7 @@ open_image(void) {
 		.parent_window = cf_app_get_window(),
 		.filters = filters,
 		.num_filters = CF_ARRAY_SIZE(filters),
-		.directory = suggested_dir(&last_open_dir),
+		.directory = suggested_dir(bgame_pref(file_dialog).last_open_dir),
 	});
 
 	while (modal_yield() && ufa_check_open_file(open_file) == UFA_PENDING) {
@@ -270,7 +281,11 @@ open_image(void) {
 		goto end;
 	}
 
-	remember_dir(&last_open_dir, ufa_get_open_file_name(open_file));
+	remember_dir(
+		bgame_pref_edit(file_dialog).last_open_dir,
+		sizeof(bgame_pref_edit(file_dialog).last_open_dir),
+		ufa_get_open_file_name(open_file)
+	);
 
 	size_t file_size = ufa_get_open_file_size(open_file);
 	void* buf = barena_memalign(&arena, file_size, 1);
@@ -334,7 +349,7 @@ save_slice(void) {
 		.parent_window = cf_app_get_window(),
 		.filters = filters,
 		.num_filters = CF_ARRAY_SIZE(filters),
-		.directory = suggested_dir(&last_save_dir),
+		.directory = suggested_dir(bgame_pref(file_dialog).last_save_dir),
 		.suggested_name = "grid.png",
 	});
 
@@ -345,7 +360,11 @@ save_slice(void) {
 		goto end;
 	}
 
-	remember_dir(&last_save_dir, ufa_get_save_file_name(save_file));
+	remember_dir(
+		bgame_pref_edit(file_dialog).last_save_dir,
+		sizeof(bgame_pref_edit(file_dialog).last_save_dir),
+		ufa_get_save_file_name(save_file)
+	);
 
 	CF_Image slice = {
 		.w = grid_size.x,
@@ -590,6 +609,8 @@ update(void) {
 }
 
 BGAME_APP {
+	.company = "bullno1",
+	.name = "cute-slicer",
 	.init = init,
 	.cleanup = cleanup,
 	.update = update,
